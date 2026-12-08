@@ -6,6 +6,7 @@ import { Chip, EmptyState, Icon, KV, Page, PageHeader, SectionLabel, Summary, fm
 import { ActionButton, Drawer, DrawerClose, FormModal, SearchInput, UploadZone } from '@labelconsole/ui/client';
 import { KIND_ICON, KIND_LABEL, fileKind } from '../kinds';
 import * as svc from '../service';
+import { DriveBrowser } from './items';
 import { FileViewer } from './viewer';
 
 const ICON = (f: { name: string; mime: string }) => KIND_ICON[fileKind(f.name, f.mime)];
@@ -21,12 +22,22 @@ export default async function DrivePage({ run, session, searchParams }: PageProp
     const grants = listing.folder ? await svc.listGrants(ctx, listing.folder.id) : [];
     const google = Boolean(await getCredentialHandle(ctx, 'google_drive'));
     const usage = await svc.storageUsage(ctx);
-    return { ...listing, thumbs, selected, grants, google, usage };
+    // Where a selection can be moved: only worth listing when something here can be moved.
+    const targets = listing.access === 'edit' || listing.access === 'manage' ? await svc.folderOptions(ctx) : [];
+    return { ...listing, thumbs, selected, grants, google, usage, targets };
   });
-  const here = (extra: Record<string, string> = {}) => `/drive?${new URLSearchParams({ ...(folderId ? { folder: folderId } : {}), ...extra })}`;
+  const view = searchParams.view === 'list' ? 'list' : 'grid';
+  // What the listing shows (folder, view, search), kept when a file is opened and closed.
+  const base: Record<string, string> = { ...(folderId ? { folder: folderId } : {}), ...(view === 'list' ? { view } : {}), ...(searchParams.q ? { q: searchParams.q } : {}) };
+  const here = (extra: Record<string, string> = {}) => {
+    const params = new URLSearchParams({ ...base, ...extra });
+    if (params.get('view') === 'grid') params.delete('view');
+    return `/drive${params.size ? `?${params}` : ''}`;
+  };
   const canEdit = data.access === 'edit' || data.access === 'manage';
   const canManage = session.permissions.has('drive:manage');
-  const view = searchParams.view === 'list' ? 'list' : 'grid';
+  // A Google Drive mirror is read-only: nothing is added to it here.
+  const mirror = Boolean(data.folder?.externalProvider);
 
   return (
     <Page>
@@ -35,7 +46,7 @@ export default async function DrivePage({ run, session, searchParams }: PageProp
         description={data.folder?.externalProvider === 'google_drive' ? `Mirrored from Google Drive${data.folder.lastSyncedAt ? ` · synced ${fmt.relative(data.folder.lastSyncedAt)}` : ' · first sync running'}` : 'Label files: audio, artwork, contracts and anything else, linked to the records they belong to.'}
         actions={
           <>
-            {canEdit && <FormModal title="New folder" trigger={{ label: 'New folder', icon: 'create_new_folder' }} endpoint="/drive/folders" extra={{ parentId: folderId }} fields={[{ name: 'name', label: 'Folder name', required: true, full: true }]} columns={1} success="Folder created" />}
+            {canEdit && !mirror && <FormModal title="New folder" trigger={{ label: 'New folder', icon: 'create_new_folder' }} endpoint="/drive/folders" extra={{ parentId: folderId }} fields={[{ name: 'name', label: 'Folder name', required: true, full: true }]} columns={1} success="Folder created" />}
             {canManage && data.google && !folderId && (
               <FormModal title="Mirror a Google Drive folder" description="Paste the folder link or ID. Files are copied in read-only and refreshed every 30 minutes." trigger={{ label: 'Connect Google Drive folder', icon: 'add_to_drive' }} endpoint="/drive/google/connect" fields={[{ name: 'name', label: 'Name in Label Console', required: true }, { name: 'externalId', label: 'Google Drive folder link or ID', required: true, full: true }]} success="Folder connected; first sync started" />
             )}
@@ -43,73 +54,47 @@ export default async function DrivePage({ run, session, searchParams }: PageProp
           </>
         }
       />
-      <div className="lc-toolbar">
-        <nav className="lc-crumb" style={{ display: 'flex', fontSize: 13 }} aria-label="Folder path">
-          <Link href="/drive">Drive</Link>
-          {data.breadcrumb.map((b) => (
-            <span key={b.id} style={{ display: 'contents' }}>
-              <Icon name="chevron_right" size={14} />
-              <Link href={`/drive?folder=${b.id}`}>{b.name}</Link>
-            </span>
-          ))}
-        </nav>
-        <span className="lc-toolbar-end lc-row" style={{ gap: 8 }}>
-          <SearchInput placeholder="Search file names" width={260} />
-          <Link className={`lc-tab${view === 'grid' ? ' is-active' : ''}`} href={here()} aria-label="Grid view"><Icon name="grid_view" size={16} /></Link>
-          <Link className={`lc-tab${view === 'list' ? ' is-active' : ''}`} href={here({ view: 'list' })} aria-label="List view"><Icon name="list" size={16} /></Link>
-        </span>
-      </div>
-      {data.folder?.syncError && <div className="lc-banner is-warn"><Icon name="sync_problem" /><div>Last sync failed: {data.folder.syncError}</div></div>}
-      <Summary>
-        {data.folders.length} folders · {data.files.length} files here · {fmt.bytes(data.usage.bytes)} used across Drive
-      </Summary>
-      {canEdit && !searchParams.q && <UploadZone endpoint="/drive/files" extra={folderId ? { folderId } : {}} />}
-      {data.folders.length === 0 && data.files.length === 0 ? (
-        <EmptyState icon="folder_open" title={searchParams.q ? 'No files match that search' : 'This folder is empty'}>
-          {canEdit ? 'Drop files above, or create a folder.' : 'Nothing has been shared here yet.'}
-        </EmptyState>
-      ) : view === 'grid' ? (
-        <div className="lc-file-grid">
-          {data.folders.map((f) => (
-            <Link key={f.id} href={`/drive?folder=${f.id}`} className="lc-file-tile">
-              <span className="lc-file-thumb"><Icon name={f.externalProvider ? 'drive_folder_upload' : 'folder'} /></span>
-              <span className="lc-file-meta">
-                <span className="lc-ellipsis" style={{ fontWeight: 600, fontSize: 13 }}>{f.name}</span>
-                <span className="lc-muted" style={{ fontSize: 11 }}>Folder</span>
-              </span>
-            </Link>
-          ))}
-          {data.files.map((f) => (
-            <Link key={f.id} href={here({ file: f.id })} className="lc-file-tile" scroll={false}>
-              <span className="lc-file-thumb">{data.thumbs[f.id] ? <img src={data.thumbs[f.id]!} alt="" /> : <Icon name={ICON(f)} />}</span>
-              <span className="lc-file-meta">
-                <span className="lc-ellipsis" style={{ fontWeight: 600, fontSize: 13 }}>{f.name}</span>
-                <span className="lc-muted lc-mono" style={{ fontSize: 11 }}>
-                  {fmt.bytes(f.size)} · {fmt.shortDate(f.createdAt)}
-                  {f.confidential ? ' · CONFIDENTIAL' : ''}
-                </span>
-              </span>
-            </Link>
-          ))}
-        </div>
-      ) : (
-        <div className="lc-list">
-          {data.folders.map((f) => (
-            <Link key={f.id} href={`/drive?folder=${f.id}&view=list`} className="lc-popover-item" style={{ padding: '10px 16px' }}>
-              <Icon name="folder" />
-              <span style={{ flex: 1 }}>{f.name}</span>
-            </Link>
-          ))}
-          {data.files.map((f) => (
-            <Link key={f.id} href={here({ file: f.id, view: 'list' })} className="lc-popover-item" style={{ padding: '10px 16px' }} scroll={false}>
-              <Icon name={ICON(f)} />
-              <span style={{ flex: 1 }} className="lc-ellipsis">{f.name}</span>
-              <span className="lc-mono lc-muted" style={{ fontSize: 12 }}>{fmt.bytes(f.size)}</span>
-              <span className="lc-mono lc-muted" style={{ fontSize: 12, width: 90, textAlign: 'right' }}>{fmt.shortDate(f.createdAt)}</span>
-            </Link>
-          ))}
-        </div>
-      )}
+      <DriveBrowser
+        folderId={folderId}
+        view={view}
+        query={base}
+        crumbs={data.breadcrumb}
+        folders={data.folders.map((f) => ({ id: f.id, name: f.name, mirror: Boolean(f.externalProvider), locked: Boolean(f.externalProvider && data.folder?.externalProvider) }))}
+        files={data.files.map((f) => ({
+          id: f.id,
+          name: f.name,
+          size: f.size,
+          createdAt: new Date(f.createdAt).toISOString(),
+          confidential: f.confidential,
+          icon: ICON(f),
+          thumb: data.thumbs[f.id] ?? null,
+          locked: Boolean(f.externalProvider),
+          quarantined: f.status === 'quarantined',
+        }))}
+        targets={data.targets}
+        can={{
+          edit: canEdit,
+          create: canEdit && !mirror,
+          delete: canEdit && session.permissions.has('drive:delete'),
+          confidential: canEdit && (session.permissions.has('documents:read_confidential') || canManage),
+          topLevel: session.permissions.has('drive:write'),
+        }}
+        toolbarEnd={
+          <span className="lc-toolbar-end lc-row" style={{ gap: 8 }}>
+            <SearchInput placeholder="Search file names" width={260} />
+            <Link className={`lc-tab${view === 'grid' ? ' is-active' : ''}`} href={here({ view: 'grid' })} aria-label="Grid view"><Icon name="grid_view" size={16} /></Link>
+            <Link className={`lc-tab${view === 'list' ? ' is-active' : ''}`} href={here({ view: 'list' })} aria-label="List view"><Icon name="list" size={16} /></Link>
+          </span>
+        }
+        banner={data.folder?.syncError && <div className="lc-banner is-warn"><Icon name="sync_problem" /><div>Last sync failed: {data.folder.syncError}</div></div>}
+        summary={`${data.folders.length} folders · ${data.files.length} files here · ${fmt.bytes(data.usage.bytes)} used across Drive`}
+        upload={canEdit && !mirror && !searchParams.q && <UploadZone endpoint="/drive/files" extra={folderId ? { folderId } : {}} />}
+        empty={
+          <EmptyState icon="folder_open" title={searchParams.q ? 'No files match that search' : 'This folder is empty'}>
+            {canEdit && !mirror ? 'Drop files here, or right-click to create a folder.' : 'Nothing has been shared here yet.'}
+          </EmptyState>
+        }
+      />
       {canManage && data.folder && (
         <section className="lc-card">
           <div className="lc-card-head">
@@ -141,7 +126,7 @@ export default async function DrivePage({ run, session, searchParams }: PageProp
         </section>
       )}
       {data.selected && (
-        <Drawer closeHref={here(view === 'list' ? { view } : {})} wide>
+        <Drawer closeHref={here()} wide>
           <div className="lc-drawer-head">
             <span className="lc-cover" style={{ width: 52, height: 52 }}><Icon name={ICON(data.selected)} /></span>
             <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -152,7 +137,7 @@ export default async function DrivePage({ run, session, searchParams }: PageProp
                 <Chip tone={data.selected.scanStatus === 'clean' ? 'blue' : data.selected.scanStatus === 'infected' ? 'red' : 'neutral'}>Scan: {data.selected.scanStatus}</Chip>
               </div>
             </div>
-            <DrawerClose closeHref={here(view === 'list' ? { view } : {})} />
+            <DrawerClose closeHref={here()} />
           </div>
           <div className="lc-drawer-section">
             {data.selected.status === 'quarantined' ? (

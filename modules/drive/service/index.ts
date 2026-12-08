@@ -144,6 +144,43 @@ export async function renameFolder(ctx: ServiceContext, id: string, name: string
   return row;
 }
 
+/** Folders a Google Drive mirror created inside itself: the sync owns where they live. */
+async function isMirroredSubfolder(ctx: ServiceContext, f: DriveFolder) {
+  if (!f.externalProvider || !f.parentId) return false;
+  return Boolean((await getFolder(ctx, f.parentId)).externalProvider);
+}
+
+/** A folder files and folders may be put in: edit access, and never inside a Google Drive mirror. */
+async function requireDestination(ctx: ServiceContext, folder: DriveFolder | null) {
+  if (folder?.externalProvider) throw new ValidationError(`"${folder.name}" mirrors Google Drive and is read-only`);
+  await requireFolderAccess(ctx, folder, 'edit');
+}
+
+/**
+ * Move a folder, with everything in it, under another folder (or to the top
+ * level). The materialised paths of the whole subtree are rewritten.
+ */
+export async function moveFolder(ctx: ServiceContext, id: string, parentId: string | null) {
+  ctx.assert('drive:write');
+  const f = await getFolder(ctx, id);
+  await requireFolderAccess(ctx, f, 'edit');
+  if (await isMirroredSubfolder(ctx, f)) throw new ValidationError(`"${f.name}" is part of a Google Drive mirror and can't be moved`);
+  const target = parentId ? await getFolder(ctx, parentId) : null;
+  if (target && pathIds(target).includes(f.id)) throw new ValidationError(`"${f.name}" can't be moved into itself`);
+  await requireDestination(ctx, target);
+  if ((f.parentId ?? null) === (target?.id ?? null)) return f;
+  const oldPrefix = `${f.path}${f.id}/`;
+  const path = target ? `${target.path}${target.id}/` : '/';
+  const newPrefix = `${path}${f.id}/`;
+  const [row] = await ctx.tx.update(folders).set({ parentId: target?.id ?? null, path }).where(eq(folders.id, id)).returning();
+  await ctx.tx
+    .update(folders)
+    .set({ path: sql`${newPrefix} || substr(${folders.path}, ${oldPrefix.length + 1})` })
+    .where(sql`starts_with(${folders.path}, ${oldPrefix})`);
+  await ctx.audit({ action: 'folder.moved', module: 'drive', targetType: 'folder', targetId: id, targetLabel: f.name, before: { parentId: f.parentId }, after: { parentId: row.parentId } });
+  return row;
+}
+
 export async function deleteFolder(ctx: ServiceContext, id: string) {
   ctx.assert('drive:delete');
   const f = await getFolder(ctx, id);
@@ -414,7 +451,8 @@ export async function updateFile(ctx: ServiceContext, id: string, patch: z.infer
   ctx.assert('drive:write');
   const before = await getFile(ctx, id);
   await requireFolderAccess(ctx, before.folderId ? await getFolder(ctx, before.folderId) : null, 'edit');
-  if (patch.folderId !== undefined) await requireFolderAccess(ctx, patch.folderId ? await getFolder(ctx, patch.folderId) : null, 'edit');
+  if (before.externalProvider && (patch.name !== undefined || patch.folderId !== undefined)) throw new ValidationError(`"${before.name}" is mirrored from Google Drive and can't be renamed or moved`);
+  if (patch.folderId !== undefined) await requireDestination(ctx, patch.folderId ? await getFolder(ctx, patch.folderId) : null);
   if (patch.confidential !== undefined && !canSeeConfidential(ctx)) throw new ForbiddenError('Only people who can open confidential files can change the flag');
   const [after] = await ctx.tx.update(files).set(patch).where(eq(files.id, id)).returning();
   await ctx.audit({ action: 'file.updated', module: 'drive', targetType: 'file', targetId: id, targetLabel: after.name, before: before as never, after: after as never });
@@ -428,6 +466,60 @@ export async function deleteFile(ctx: ServiceContext, id: string) {
   await ctx.tx.update(files).set({ deletedAt: new Date(), status: 'deleted' }).where(eq(files.id, id));
   ctx.afterCommit(() => storage().delete(f.storageKey));
   await ctx.audit({ action: 'file.deleted', module: 'drive', targetType: 'file', targetId: id, targetLabel: f.name });
+}
+
+/** "Copy of …" next to the original (Google Drive's "Make a copy"). Links to records are not copied. */
+export async function copyFile(ctx: ServiceContext, id: string) {
+  const f = await getFile(ctx, id);
+  if (f.status === 'quarantined') throw new ForbiddenError(`"${f.name}" failed the virus scan and can't be copied`);
+  await requireDestination(ctx, f.folderId ? await getFolder(ctx, f.folderId) : null);
+  const body = await storage().get(f.storageKey);
+  return storeFile(ctx, { name: `Copy of ${f.name}`, mime: f.mime, body, folderId: f.folderId, confidential: f.confidential });
+}
+
+const ids = z.array(z.uuid()).max(500).default([]);
+export const BulkInput = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('move'), fileIds: ids, folderIds: ids, to: z.uuid().nullable() }),
+  z.object({ action: z.literal('delete'), fileIds: ids, folderIds: ids }),
+  z.object({ action: z.literal('copy'), fileIds: ids.refine((v) => v.length <= 50, 'Copy at most 50 files at a time') }),
+  z.object({ action: z.literal('confidential'), fileIds: ids, value: z.boolean() }),
+]);
+
+/**
+ * One action on many files and folders, as the browser's selection does it.
+ * Runs in the request's transaction: if any item is refused, nothing changes.
+ */
+export async function bulkAction(ctx: ServiceContext, input: z.infer<typeof BulkInput>) {
+  ctx.assert('drive:write');
+  const fileIds = [...new Set(input.fileIds)];
+  const folderIds = 'folderIds' in input ? [...new Set(input.folderIds)] : [];
+  if (fileIds.length + folderIds.length === 0) throw new ValidationError('Select at least one file or folder');
+  switch (input.action) {
+    case 'move':
+      for (const id of folderIds) await moveFolder(ctx, id, input.to);
+      for (const id of fileIds) await updateFile(ctx, id, { folderId: input.to });
+      return { count: fileIds.length + folderIds.length };
+    case 'delete': {
+      ctx.assert('drive:delete');
+      // Folders first. A selected folder inside another selected folder, or a
+      // selected file inside one, is already gone with it.
+      for (const id of folderIds) {
+        const [exists] = await ctx.tx.select({ id: folders.id }).from(folders).where(eq(folders.id, id));
+        if (exists) await deleteFolder(ctx, id);
+      }
+      const live = fileIds.length ? await ctx.tx.select({ id: files.id }).from(files).where(and(inArray(files.id, fileIds), isNull(files.deletedAt))) : [];
+      for (const { id } of live) await deleteFile(ctx, id);
+      return { count: folderIds.length + live.length };
+    }
+    case 'copy': {
+      const copies = [];
+      for (const id of fileIds) copies.push(await copyFile(ctx, id));
+      return { count: copies.length, files: copies };
+    }
+    case 'confidential':
+      for (const id of fileIds) await updateFile(ctx, id, { confidential: input.value });
+      return { count: fileIds.length };
+  }
 }
 
 /* -------------------------------------------------------------- links -- */
@@ -452,11 +544,11 @@ export async function linksOf(ctx: ServiceContext, fileId: string) {
 export async function folderOptions(ctx: ServiceContext) {
   const rows = await ctx.tx.select().from(folders).orderBy(asc(folders.path), asc(folders.name)).limit(500);
   const names = new Map(rows.map((r) => [r.id, r.name]));
-  const out: Array<{ value: string; label: string }> = [];
+  const out: Array<{ value: string; label: string; ancestors: string[] }> = [];
   for (const f of rows) {
     if (f.externalProvider) continue; // mirrors are read-only
     if (RANK[await folderAccess(ctx, f)] < RANK.edit) continue;
-    out.push({ value: f.id, label: [...pathIds(f).map((id) => names.get(id) ?? '…')].join(' / ') });
+    out.push({ value: f.id, label: [...pathIds(f).map((id) => names.get(id) ?? '…')].join(' / '), ancestors: pathIds(f).slice(0, -1) });
   }
   return out.sort((a, b) => a.label.localeCompare(b.label));
 }

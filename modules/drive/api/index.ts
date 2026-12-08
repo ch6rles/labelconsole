@@ -13,7 +13,19 @@ export const routes = defineRoutes('drive', [
     handler: (ctx, req) => svc.listFolder(ctx, req.query.folderId ?? null, { q: req.query.q }),
   }),
   route({ method: 'POST', path: '/drive/folders', permission: 'drive:write', body: svc.FolderInput, handler: (ctx, req) => svc.createFolder(ctx, req.body) }),
-  route({ method: 'PATCH', path: '/drive/folders/:id', permission: 'drive:write', body: z.object({ name: z.string().trim().min(1).max(200) }), handler: (ctx, req) => svc.renameFolder(ctx, req.params.id, req.body.name) }),
+  route({
+    method: 'PATCH',
+    path: '/drive/folders/:id',
+    permission: 'drive:write',
+    body: z
+      .object({ name: svc.FolderInput.shape.name.optional(), parentId: z.uuid().nullable().optional() })
+      .refine((b) => b.name !== undefined || b.parentId !== undefined, 'Give a new name or a folder to move it to'),
+    handler: async (ctx, req) => {
+      if (req.body.parentId !== undefined) await svc.moveFolder(ctx, req.params.id, req.body.parentId);
+      return req.body.name !== undefined ? svc.renameFolder(ctx, req.params.id, req.body.name) : svc.getFolder(ctx, req.params.id);
+    },
+  }),
+  route({ method: 'POST', path: '/drive/bulk', permission: 'drive:write', body: svc.BulkInput, handler: (ctx, req) => svc.bulkAction(ctx, req.body) }),
   route({ method: 'DELETE', path: '/drive/folders/:id', permission: 'drive:delete', handler: (ctx, req) => svc.deleteFolder(ctx, req.params.id) }),
   route({ method: 'POST', path: '/drive/folders/:id/sync', permission: 'drive:manage', handler: (ctx, req) => svc.requestSync(ctx, req.params.id) }),
   route({ method: 'GET', path: '/drive/folders/:id/permissions', permission: 'drive:read', handler: (ctx, req) => svc.listGrants(ctx, req.params.id) }),

@@ -6,7 +6,7 @@ import { auditLog } from '@labelconsole/core/db/schema';
 import { ForbiddenError, NotFoundError, ValidationError } from '@labelconsole/core/errors';
 import { closeQueues } from '@labelconsole/core/queue';
 import { closeRedis } from '@labelconsole/core/redis';
-import { addMember, makeOrg } from '../../test/helpers';
+import { addMember, makeOrg, type TestOrg } from '../../test/helpers';
 import { routes } from './api';
 import { files, folders } from './schema';
 import * as svc from './service';
@@ -172,5 +172,104 @@ describe('drive', () => {
     const options = await a.as((ctx) => svc.folderOptions(ctx));
     expect(options.map((o) => o.label)).toContain('Promo');
     expect(await a.as((ctx) => svc.linksOf(ctx, first.id))).toEqual([]);
+  });
+});
+
+describe('drive: moving and acting on a selection', () => {
+  const names = async (org: Pick<TestOrg, 'as'>, folderId: string | null) => {
+    const l = await org.as((ctx) => svc.listFolder(ctx, folderId));
+    return [...l.folders.map((f) => `${f.name}/`), ...l.files.map((f) => f.name)].sort();
+  };
+
+  it('moves a folder with everything under it, and never into itself', async () => {
+    const a = await makeOrg('Move Folder Label');
+    const releases = await a.as((ctx) => svc.createFolder(ctx, { name: 'Releases' }));
+    const single = await a.as((ctx) => svc.createFolder(ctx, { name: 'Single', parentId: releases.id }));
+    const stems = await a.as((ctx) => svc.createFolder(ctx, { name: 'Stems', parentId: single.id }));
+    const archive = await a.as((ctx) => svc.createFolder(ctx, { name: 'Archive' }));
+    await a.as((ctx) => svc.storeFile(ctx, text('vocal.wav.txt', stems.id)));
+
+    await a.as((ctx) => svc.moveFolder(ctx, single.id, archive.id));
+    expect(await names(a, releases.id)).toEqual([]);
+    expect(await names(a, archive.id)).toEqual(['Single/']);
+    // The whole subtree's paths follow, so breadcrumbs and subtree deletes still work.
+    expect((await a.as((ctx) => svc.listFolder(ctx, stems.id))).breadcrumb.map((b) => b.name)).toEqual(['Archive', 'Single', 'Stems']);
+    expect((await a.as((ctx) => svc.getFolder(ctx, stems.id))).path).toBe(`/${archive.id}/${single.id}/`);
+    expect((await a.as((ctx) => svc.folderOptions(ctx))).find((o) => o.value === stems.id)?.ancestors).toEqual([archive.id, single.id]);
+
+    await expect(a.as((ctx) => svc.moveFolder(ctx, archive.id, stems.id))).rejects.toThrow(/into itself/);
+    await expect(a.as((ctx) => svc.moveFolder(ctx, archive.id, archive.id))).rejects.toThrow(/into itself/);
+
+    // Back to the top level, by the same route the browser uses.
+    const patch = routes.find((r) => r.method === 'PATCH' && r.path === '/drive/folders/:id')!;
+    await a.as((ctx) => patch.handler(ctx, { params: { id: single.id }, query: {}, body: { parentId: null, name: 'Single (2026)' } } as never));
+    expect(await names(a, null)).toEqual(['Archive/', 'Releases/', 'Single (2026)/']);
+    await a.as((ctx) => svc.deleteFolder(ctx, single.id));
+    expect(await names(a, null)).toEqual(['Archive/', 'Releases/']);
+    await expect(a.as((ctx) => svc.listFolder(ctx, stems.id))).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it('moves a selection all or nothing, and only where the mover can edit', async () => {
+    const a = await makeOrg('Bulk Move Label');
+    const marketing = await addMember(a, 'marketing');
+    const finance = await a.as((ctx) => svc.createFolder(ctx, { name: 'Finance' }));
+    await a.as((ctx) => svc.setGrant(ctx, finance.id, { principalType: 'role', principal: 'finance', access: 'edit' }));
+    const promo = await a.as((ctx) => svc.createFolder(ctx, { name: 'Promo' }));
+    const art = await a.as((ctx) => svc.createFolder(ctx, { name: 'Artwork' }));
+    const one = await marketing.as((ctx) => svc.storeFile(ctx, text('one.txt')));
+    const two = await marketing.as((ctx) => svc.storeFile(ctx, text('two.txt')));
+
+    await marketing.as((ctx) => svc.bulkAction(ctx, { action: 'move', fileIds: [one.id, two.id], folderIds: [art.id], to: promo.id }));
+    expect(await names(a, promo.id)).toEqual(['Artwork/', 'one.txt', 'two.txt']);
+
+    // Marketing can't put anything in Finance: nothing moves, not even the items it could.
+    await expect(marketing.as((ctx) => svc.bulkAction(ctx, { action: 'move', fileIds: [one.id], folderIds: [art.id], to: finance.id }))).rejects.toBeInstanceOf(ForbiddenError);
+    expect(await names(a, promo.id)).toEqual(['Artwork/', 'one.txt', 'two.txt']);
+
+    // A Google Drive mirror is read-only.
+    const mirror = await a.as(async (ctx) => {
+      const f = await svc.createFolder(ctx, { name: 'Mirror' });
+      await ctx.tx.update(folders).set({ externalProvider: 'google_drive', externalId: 'g1' }).where(eq(folders.id, f.id));
+      return f;
+    });
+    await expect(a.as((ctx) => svc.bulkAction(ctx, { action: 'move', fileIds: [one.id], folderIds: [], to: mirror.id }))).rejects.toThrow(/read-only/);
+    const mirrored = await a.as(async (ctx) => {
+      const f = await svc.storeFile(ctx, text('synced.txt'));
+      await ctx.tx.update(files).set({ externalProvider: 'google_drive', externalId: 'g2' }).where(eq(files.id, f.id));
+      return f;
+    });
+    await expect(a.as((ctx) => svc.updateFile(ctx, mirrored.id, { name: 'renamed.txt' }))).rejects.toThrow(/mirrored from Google Drive/);
+  });
+
+  it('deletes a selection of folders and files, copies files, and flags them confidential', async () => {
+    const a = await makeOrg('Bulk Delete Label');
+    const marketing = await addMember(a, 'marketing');
+    const old = await a.as((ctx) => svc.createFolder(ctx, { name: 'Old' }));
+    const inside = await a.as((ctx) => svc.storeFile(ctx, text('inside.txt', old.id)));
+    const loose = await a.as((ctx) => svc.storeFile(ctx, text('loose.txt')));
+    const keep = await a.as((ctx) => svc.storeFile(ctx, text('keep.txt')));
+
+    // Marketing may upload but not delete.
+    await expect(marketing.as((ctx) => svc.bulkAction(ctx, { action: 'delete', fileIds: [loose.id], folderIds: [] }))).rejects.toBeInstanceOf(ForbiddenError);
+    // A file inside a selected folder goes with the folder, without an error.
+    const res = await a.as((ctx) => svc.bulkAction(ctx, { action: 'delete', fileIds: [inside.id, loose.id], folderIds: [old.id] }));
+    expect(res.count).toBe(2);
+    expect(await names(a, null)).toEqual(['keep.txt']);
+
+    const copied = await a.as((ctx) => svc.bulkAction(ctx, { action: 'copy', fileIds: [keep.id] }));
+    expect(copied.count).toBe(1);
+    expect(await names(a, null)).toEqual(['Copy of keep.txt', 'keep.txt']);
+    const copy = (await a.as((ctx) => svc.listFolder(ctx, null))).files.find((f) => f.name === 'Copy of keep.txt')!;
+    expect((await a.as((ctx) => svc.readFileBuffer(ctx, copy.id))).body.toString()).toBe('contents of keep.txt');
+
+    await a.as((ctx) => svc.bulkAction(ctx, { action: 'confidential', fileIds: [keep.id, copy.id], value: true }));
+    expect(await names(marketing, null)).toEqual([]);
+    // Marketing can't see confidential files, so can't change the flag either.
+    await expect(marketing.as((ctx) => svc.bulkAction(ctx, { action: 'confidential', fileIds: [keep.id], value: false }))).rejects.toBeInstanceOf(ForbiddenError);
+
+    const bulk = routes.find((r) => r.path === '/drive/bulk')!;
+    expect(bulk.body!.safeParse({ action: 'move', fileIds: [keep.id], to: null }).success).toBe(true);
+    expect(bulk.body!.safeParse({ action: 'erase', fileIds: [keep.id] }).success).toBe(false);
+    await expect(a.as((ctx) => svc.bulkAction(ctx, { action: 'delete', fileIds: [], folderIds: [] }))).rejects.toBeInstanceOf(ValidationError);
   });
 });

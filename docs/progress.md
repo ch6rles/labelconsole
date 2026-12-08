@@ -517,6 +517,33 @@ The owner asked whether YouTube Music streams can be tracked without a YouTube D
   - Every viewer was checked in Chromium at desktop and phone width (no sideways scroll).
   - The production build was also checked, including the PDF worker.
 
+## Drive works like Google Drive
+
+The owner asked for the Drive listing to work like Google Drive: drag to select many items, right-click for rename, delete, move and the rest.
+
+- **Selecting** (`modules/drive/ui/items.tsx`):
+  - Click selects one item; Ctrl/⌘-click adds or removes one; Shift-click selects a range.
+  - Dragging over empty space draws a box and selects everything it touches. With Ctrl/⌘/Shift held it adds to the selection. Near the top or bottom of the window the page scrolls so the box can keep growing.
+  - Double-click (or Enter) opens: a folder opens, a file opens in the preview drawer. On a touch screen a single tap opens, unless something is already selected, when taps add to the selection.
+  - Keyboard: arrows move (Shift extends), Ctrl/⌘+A selects all, Esc clears, Del deletes, F2 renames, the menu key or Shift+F10 opens the menu.
+  - While anything is selected, a bar replaces the summary line: the count, download, move, rename, copy link, delete and a ⋮ for the rest.
+- **Right-click menu** (also on the ⋮ on every tile and row, always shown on touch screens):
+  - On items: preview or open, open in viewer, download, rename, make a copy, move to…, copy link, mark or unmark confidential, delete. Only what applies to the whole selection and the reader's access is offered.
+  - On empty space: new folder, upload files, select all, switch grid/list.
+- **Moving:**
+  - "Move to…" picks a folder from a searchable list of the folders the reader can edit. A folder can't be moved into itself or anything under it, and the current folder is marked.
+  - Items can also be dragged onto a folder, or onto any folder in the path above the list.
+  - Files dropped from the desktop onto a folder upload into it; dropped on empty space they upload into the folder being viewed.
+- **Server:**
+  - **Folders can move:** `PATCH /drive/folders/:id` takes `parentId`. `moveFolder` rewrites the materialised path of the whole subtree, so breadcrumbs, grants and subtree deletes keep working.
+  - **One call for a selection:** `POST /drive/bulk` moves, deletes, copies or flags confidential many files and folders in the request's transaction. If any item is refused, nothing changes. Deleting a folder and a file inside it doesn't fail on the file.
+  - **"Make a copy"** stores "Copy of …" next to the original through the usual upload path (type checks, plan storage, virus scan). Links to records are not copied.
+  - **Google Drive mirrors stay read-only:** nothing can be moved into a mirror, and mirrored files and the subfolders a mirror created can't be renamed or moved (they can still be deleted, as before).
+  - Opening a file from search results keeps the search when the drawer closes.
+- **Verified:**
+  - 312 tests pass, including folder moves (paths, breadcrumbs, refusing a move into itself), all-or-nothing bulk moves with folder grants, mirrors, bulk delete and copy, and the confidential flag.
+  - Checked in Chromium at desktop and phone width: box select, Ctrl/Shift-click, both menus, the move dialog, dragging onto a folder and onto the path, F2 rename, new folder, select all and delete, tap to open on a phone, no sideways scroll, and no console errors.
+
 ## Discord app
 
 **What it is:** a private Discord app built from the "Discord Music Metadata Lookup App" plan. All its phases are in place; its cards look like DistroFind's. Full guide: [discord.md](discord.md).
