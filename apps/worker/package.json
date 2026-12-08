@@ -37,6 +37,7 @@
     "@labelconsole/people": "workspace:*",
     "@labelconsole/settings": "workspace:*",
     "@labelconsole/discord": "workspace:*",
+    "@labelconsole/records": "workspace:*",
     "@labelconsole/streams": "workspace:*",
     "@labelconsole/ui": "workspace:*",
     "esbuild": "^0.28.2",

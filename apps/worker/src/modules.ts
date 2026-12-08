@@ -8,8 +8,9 @@ import inbox from '@labelconsole/inbox/server';
 import marketing from '@labelconsole/marketing/server';
 import network from '@labelconsole/network/server';
 import people from '@labelconsole/people/server';
+import records from '@labelconsole/records/server';
 import settings from '@labelconsole/settings/server';
 import streams from '@labelconsole/streams/server';
 
-export const serverModules: ModuleServer[] = [people, drive, network, catalogue, documents, streams, marketing, agents, inbox, settings, discord];
+export const serverModules: ModuleServer[] = [people, drive, network, catalogue, documents, streams, marketing, agents, inbox, settings, discord, records];
 registerModules(serverModules);

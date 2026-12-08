@@ -53,6 +53,7 @@
     "@labelconsole/inbox": "workspace:*",
     "@labelconsole/settings": "workspace:*",
     "@labelconsole/discord": "workspace:*",
+    "@labelconsole/records": "workspace:*",
     "postgres": "^3.4.9",
     "drizzle-orm": "^0.45.3",
     "zod": "^4.6.5",

@@ -544,6 +544,27 @@ The owner asked for the Drive listing to work like Google Drive: drag to select 
   - 312 tests pass, including folder moves (paths, breadcrumbs, refusing a move into itself), all-or-nothing bulk moves with folder grants, mirrors, bulk delete and copy, and the confidential flag.
   - Checked in Chromium at desktop and phone width: box select, Ctrl/Shift-click, both menus, the move dialog, dragging onto a folder and onto the path, F2 rename, new folder, select all and delete, tap to open on a phone, no sideways scroll, and no console errors.
 
+## Taxes & records (receipts and PayPal)
+
+The owner asked for a place to keep tax records: upload a photo of a receipt or a screenshot of a payment and have AI log it into a Drive folder by year, month and day; and connect PayPal so payments to editors and purchases log themselves. It is a new module, `modules/records`, with its own sidebar section, **Taxes & records** (Records, Tax summary, PayPal).
+
+- **Receipts read by Claude:**
+  - Drop photos, screenshots (PNG, JPG, WebP, GIF) or PDFs on Records. Each goes into Drive at `Tax Records/Inbox`, marked confidential, and a `records.read` job sends it to Claude with a structured-output schema (`extract.ts`): date, who was paid, what for, total, tax, currency, category, payment method, receipt number, line items, confidence and anything to check.
+  - The file is then moved to `Tax Records/<year>/<MM Month>/<DD>` (e.g. `Tax Records/2026/11 November/21`) and renamed `2026-11-21 Jules Park 150.00 USD.png`. Undated reads stay in the Inbox.
+  - High-confidence reads with a date, total and payee are **Logged**; anything else is **Check this** and shows on the dashboard's attention list. Correcting the date on a record moves its file to the new day's folder. "Looks right" confirms; "Read again" retries.
+  - Phone photos are turned upright and shrunk with sharp before sending. iPhone HEIC files are refused with a clear message (Safari already converts photos picked in the browser).
+  - Without an Anthropic key, uploads are kept and a banner says how to add one.
+- **PayPal:**
+  - Connected under Settings → Integrations → PayPal, with the label's own PayPal REST app (client ID and secret, Transaction search turned on). Setup steps are on Taxes & records → PayPal. It is read-only: nothing is ever sent or changed in PayPal.
+  - `records.paypal-sync` reads the Transaction Search API in 31-day windows. The first sync starts January 1 (or a chosen date, up to three years back); later ones re-read the last ten days, because PayPal fills in late, and dedupe by transaction ID. A fan-out runs every three hours; "Sync now" runs one at once.
+  - Payments (T00xx) and refunds (T11xx) that succeeded are logged; bank transfers, currency conversions, holds and standalone fees are left out. Money received can be switched off. Each new transaction gets a small Markdown record in its date folder (`2026-05-04 PayPal Jules Park 200.00 USD.md`), dated in the label's time zone.
+  - Payees are matched to Network contacts by email or payout email: editors are categorised as editing, creators/curators/press as promotion. Claude categorises the rest in batches; anything it can't place is marked Check this.
+- **Tax summary and export:** money in and out per currency (never added across currencies), by category and by month, sales tax and PayPal fees. `GET /records/export?year=` downloads a CSV of every record for an accountant, with spreadsheet-formula injection guarded.
+- **Access:** new sensitive permissions `records:read`, `records:write` and `records:delete`. Owners and admins have them; the Finance role has all three; nobody else does by default. Deleting a record also deletes its file only for people who can delete Drive files.
+- **Verified:**
+  - 329 tests pass, 17 of them new: reading and filing, unsure reads, non-receipts, failures and re-reads, refused file types, permissions, totals and CSV, PayPal (contact matching, AI categories, skipped transaction types, no duplicates, money received off, rejected keys, auto-sync off), 31-day windows and time zones.
+  - Checked in Chromium at desktop and phone width: upload, the reading state, a logged record with its file in the right folder, by-hand entry, the tax summary, the PayPal page, the CSV download and the PayPal integration card. No sideways scroll and no console errors.
+
 ## Discord app
 
 **What it is:** a private Discord app built from the "Discord Music Metadata Lookup App" plan. All its phases are in place; its cards look like DistroFind's. Full guide: [discord.md](discord.md).

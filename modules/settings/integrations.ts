@@ -108,6 +108,19 @@ export const INTEGRATIONS: Integration[] = [
     docs: 'https://developers.google.com/drive/api/guides/about-auth',
   },
   {
+    provider: 'paypal',
+    name: 'PayPal',
+    icon: 'account_balance_wallet',
+    description: 'Logs PayPal payments into Taxes & records: what you pay editors and spend on purchases, and optionally what you receive. Read-only: uses your own PayPal app with Transaction search turned on, and never sends money or changes anything. Setup steps are under Taxes & records → PayPal.',
+    fields: [
+      { name: 'clientId', label: 'Client ID', hint: 'developer.paypal.com → Apps & Credentials → Live → your app' },
+      { name: 'clientSecret', label: 'Secret', secret: true },
+      { name: 'environment', label: 'Environment', optional: true, hint: 'Leave empty for live; type sandbox only to test with sandbox credentials', pattern: /^(live|sandbox)?$/i },
+    ],
+    usedBy: ['Taxes & records'],
+    docs: 'https://developer.paypal.com/dashboard/applications/live',
+  },
+  {
     provider: 'smtp',
     name: 'Email (SMTP)',
     icon: 'mail',
