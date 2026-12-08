@@ -487,6 +487,11 @@ export async function importPayPal(ctx: ServiceContext, txs: PayPalTx[], opts: {
     const rows = await ctx.tx.select({ externalId: recordEntries.externalId }).from(recordEntries).where(and(eq(recordEntries.source, 'paypal'), inArray(recordEntries.externalId, ids.slice(i, i + 1000))));
     for (const r of rows) existing.add(r.externalId!);
   }
+  // Records logged before PayPal had their note (or before notes were kept) pick it up; a note someone typed is never replaced.
+  for (const { tx } of wanted) {
+    if (!tx.note || !existing.has(tx.id)) continue;
+    await ctx.tx.update(recordEntries).set({ notes: tx.note.slice(0, 2000) }).where(and(eq(recordEntries.source, 'paypal'), eq(recordEntries.externalId, tx.id), isNull(recordEntries.notes)));
+  }
   const emails = [...new Set(wanted.map((w) => w.tx.counterpartyEmail).filter((e): e is string => Boolean(e)))];
   const people = emails.length
     ? await ctx.tx.select({ id: contacts.id, name: contacts.name, type: contacts.type, email: contacts.email, payoutEmail: contacts.payoutEmail }).from(contacts).where(or(inArray(sql`lower(${contacts.email})`, emails), inArray(sql`lower(${contacts.payoutEmail})`, emails)))
@@ -507,7 +512,7 @@ export async function importPayPal(ctx: ServiceContext, txs: PayPalTx[], opts: {
     const contact = tx.counterpartyEmail ? byEmail.get(tx.counterpartyEmail) : undefined;
     const payee = contact?.name ?? tx.counterpartyName ?? tx.counterpartyEmail;
     const category: Category | null = kind === 'expense' && contact ? CONTACT_CATEGORY[contact.type] ?? 'contractors' : null;
-    const description = tx.subject ?? tx.note ?? (tx.items.length ? tx.items.slice(0, 3).join(', ') : null);
+    const description = tx.subject ?? (tx.items.length ? tx.items.slice(0, 3).join(', ') : null) ?? tx.note;
     const [row] = await ctx.tx
       .insert(recordEntries)
       .values({
@@ -526,7 +531,8 @@ export async function importPayPal(ctx: ServiceContext, txs: PayPalTx[], opts: {
         externalId: tx.id,
         contactId: contact?.id ?? null,
         counterpartyEmail: tx.counterpartyEmail,
-        notes: tx.note && tx.note !== description ? tx.note.slice(0, 2000) : null,
+        // The message written with the payment, sent or received, kept word for word.
+        notes: tx.note?.slice(0, 2000) ?? null,
       })
       .onConflictDoNothing()
       .returning();

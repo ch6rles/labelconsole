@@ -73,6 +73,7 @@ export default async function RecordPage({ run, params, session }: PageProps) {
               <KV k="Amount" v={<Amount e={e} />} />
               {e.feeCents != null && <KV k="PayPal fee" v={fmt.moneyCents(e.feeCents, e.currency)} />}
               {e.counterpartyEmail && <KV k="Email" v={e.counterpartyEmail} />}
+              {e.source === 'paypal' && <KV k="Note" v={e.notes ? <span style={{ whiteSpace: 'pre-wrap' }}>{e.notes}</span> : <span className="lc-muted">No note with this payment</span>} />}
               {contact && <KV k="In Network" v={<Link href={`/network/contacts/${contact.id}`}>{contact.name}</Link>} />}
               {e.externalId && <KV k="Transaction" v={<span className="lc-mono">{e.externalId}</span>} />}
               {!file && e.source !== 'paypal' && <span className="lc-muted">No file: this record was typed in.</span>}

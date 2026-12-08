@@ -265,10 +265,11 @@ describe('records: PayPal', () => {
     const rows = await a.as((ctx) => svc.listEntries(ctx, { source: 'paypal' }));
     expect(rows).toHaveLength(3);
     const by = Object.fromEntries(rows.map((r) => [r.externalId, r]));
-    expect(by.TX1).toMatchObject({ kind: 'expense', status: 'logged', category: 'editing', payee: 'Jules Park (editor)', amountCents: 20000, date: '2026-05-04' });
+    expect(by.TX1).toMatchObject({ kind: 'expense', status: 'logged', category: 'editing', payee: 'Jules Park (editor)', amountCents: 20000, date: '2026-05-04', notes: 'Teaser edit' });
     expect(by.TX1.contactId).toBeTruthy();
     expect(by.TX2).toMatchObject({ category: 'software', status: 'logged', description: 'Splice Sounds monthly' });
-    expect(by.TX3).toMatchObject({ kind: 'income', amountCents: 4500, feeCents: 160 });
+    // The note written with money received is kept too.
+    expect(by.TX3).toMatchObject({ kind: 'income', amountCents: 4500, feeCents: 160, notes: 'for the vinyl', description: 'for the vinyl' });
     // Only the ones the rules couldn't place went to Claude.
     expect(calls).toHaveLength(1);
     const sent = String((calls[0].content[0] as { text: string }).text);
@@ -285,6 +286,27 @@ describe('records: PayPal', () => {
     expect(seen[1][0].getTime()).toBeGreaterThan(seen[0][0].getTime());
     const state = await a.as((ctx) => svc.syncState(ctx));
     expect(state).toMatchObject({ lastError: null, lastAdded: 0 });
+  });
+
+  it('keeps the note beside a subject, and fills in notes on records logged without one', async () => {
+    const a = await connected();
+    stub({}, (ids) => ids.map((id) => ({ id, category: 'software', description: null })));
+    let txs = [tx({ id: 'S1', subject: 'Invoice #42 from Jules', note: 'Thanks! Final cut attached', counterpartyEmail: null }), tx({ id: 'S2', note: null, counterpartyEmail: null })];
+    setPayPalClientFactory(() => ({ transactions: async () => txs }));
+    await runJob(jobs, 'records.paypal-sync', a.org.id, { requestedBy: a.user.id });
+    let by = Object.fromEntries((await a.as((ctx) => svc.listEntries(ctx, { source: 'paypal' }))).map((r) => [r.externalId, r]));
+    expect(by.S1).toMatchObject({ description: 'Invoice #42 from Jules', notes: 'Thanks! Final cut attached' });
+    expect(by.S2.notes).toBeNull();
+    const md = await a.as(async (ctx) => (await ctx.tx.select().from(files).where(eq(files.id, by.S1.fileId!)))[0]);
+    expect(md.name).toContain('PayPal');
+
+    // PayPal later shows a note on S2; a note someone typed on S1 is left alone.
+    await a.as((ctx) => svc.updateEntry(ctx, by.S1.id, { notes: 'My own note' }));
+    txs = [tx({ id: 'S1', note: 'Thanks! Final cut attached', counterpartyEmail: null }), tx({ id: 'S2', note: 'Deposit for the music video', counterpartyEmail: null })];
+    await runJob(jobs, 'records.paypal-sync', a.org.id, { requestedBy: a.user.id });
+    by = Object.fromEntries((await a.as((ctx) => svc.listEntries(ctx, { source: 'paypal' }))).map((r) => [r.externalId, r]));
+    expect(by.S1.notes).toBe('My own note');
+    expect(by.S2.notes).toBe('Deposit for the music video');
   });
 
   it('can leave money received out, and reports a rejected key', async () => {

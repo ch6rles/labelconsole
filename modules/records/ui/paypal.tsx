@@ -19,7 +19,7 @@ export default async function PayPalPage({ run, session }: PageProps) {
 
   const columns: Column<RecordEntry>[] = [
     { key: 'date', header: 'Date', width: '110px', render: (e) => <span className="lc-mono" style={{ fontSize: 12 }}>{e.date}</span> },
-    { key: 'payee', header: 'Paid to / from', width: 'minmax(200px,1.4fr)', render: (e) => <span className="lc-cell-stack"><span className="lc-cell-strong lc-ellipsis">{e.payee ?? e.counterpartyEmail ?? '—'}</span><span className="lc-cell-sub lc-ellipsis">{e.description ?? ''}</span></span> },
+    { key: 'payee', header: 'Paid to / from', width: 'minmax(200px,1.4fr)', render: (e) => <span className="lc-cell-stack"><span className="lc-cell-strong lc-ellipsis">{e.payee ?? e.counterpartyEmail ?? '—'}</span><span className="lc-cell-sub lc-ellipsis" title={e.notes ?? undefined}>{[e.description, e.notes && e.notes !== e.description ? `“${e.notes}”` : null].filter(Boolean).join(' · ')}</span></span> },
     { key: 'category', header: 'Category', width: 'minmax(150px,1fr)', render: (e) => <span style={{ fontSize: 13, color: 'var(--lc-text-2)' }}>{e.category ? CATEGORY_LABEL[e.category] : '—'}</span> },
     { key: 'amount', header: 'Amount', width: '130px', align: 'right', render: (e) => <Amount e={e} /> },
     { key: 'status', header: 'Status', width: '120px', render: (e) => <StatusChip e={e} /> },

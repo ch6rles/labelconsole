@@ -77,7 +77,10 @@ export default async function RecordsPage({ run, session, searchParams, path }: 
           <Cover icon={SOURCE_ICON[e.source]} />
           <span className="lc-cell-stack">
             <span className="lc-cell-strong lc-ellipsis">{e.status === 'processing' ? 'Reading…' : e.payee ?? (e.status === 'failed' ? 'Could not read this file' : 'Unknown payee')}</span>
-            <span className="lc-cell-sub lc-ellipsis">{e.description ?? e.notes ?? SOURCE_LABEL[e.source]}</span>
+            <span className="lc-cell-sub lc-ellipsis" title={e.notes ?? undefined}>
+              {e.description ?? e.notes ?? SOURCE_LABEL[e.source]}
+              {e.description && e.notes && e.notes !== e.description ? ` · “${e.notes}”` : ''}
+            </span>
           </span>
         </span>
       ),
